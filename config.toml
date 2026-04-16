@@ -1,0 +1,329 @@
+import { useState } from 'react';
+import { useAuth } from '@/lib/auth';
+import { supabase } from '@/integrations/supabase/client';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { GraduationCap, LogOut, Plus, Users, ClipboardList, CheckCircle, XCircle, Loader2, Trash2, Edit, DollarSign } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { useToast } from '@/hooks/use-toast';
+
+const AdminDashboard = () => {
+  const { user, signOut } = useAuth();
+  const navigate = useNavigate();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const [taskForm, setTaskForm] = useState({ title: '', description: '', reward_amount: '' });
+  const [editingTask, setEditingTask] = useState<any>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [feedbackText, setFeedbackText] = useState('');
+  const [rewardAmount, setRewardAmount] = useState('');
+
+  const { data: tasks = [] } = useQuery({
+    queryKey: ['admin-tasks'],
+    queryFn: async () => {
+      const { data } = await supabase.from('tasks').select('*').order('created_at', { ascending: false });
+      return data || [];
+    },
+  });
+
+  const { data: students = [] } = useQuery({
+    queryKey: ['admin-students'],
+    queryFn: async () => {
+      const { data } = await supabase.from('profiles').select('*').order('created_at', { ascending: false });
+      return data || [];
+    },
+  });
+
+  const { data: submissions = [] } = useQuery({
+    queryKey: ['admin-submissions'],
+    queryFn: async () => {
+      const { data } = await supabase.from('submissions').select('*, tasks(title, reward_amount)').order('submitted_at', { ascending: false });
+      if (!data) return [];
+      // Fetch student profiles for each submission
+      const studentIds = [...new Set(data.map((s: any) => s.student_id))];
+      const { data: profiles } = await supabase.from('profiles').select('user_id, full_name, matric_number').in('user_id', studentIds);
+      const profileMap = new Map((profiles || []).map((p: any) => [p.user_id, p]));
+      return data.map((s: any) => ({ ...s, profile: profileMap.get(s.student_id) || null }));
+    },
+  });
+
+  const createTask = useMutation({
+    mutationFn: async (form: typeof taskForm) => {
+      const { error } = await supabase.from('tasks').insert({
+        title: form.title,
+        description: form.description,
+        reward_amount: parseFloat(form.reward_amount) || 0,
+        created_by: user!.id,
+      });
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast({ title: 'Task created!' });
+      queryClient.invalidateQueries({ queryKey: ['admin-tasks'] });
+      setTaskForm({ title: '', description: '', reward_amount: '' });
+      setCreateOpen(false);
+    },
+    onError: (e: any) => toast({ title: 'Error', description: e.message, variant: 'destructive' }),
+  });
+
+  const updateTask = useMutation({
+    mutationFn: async (task: any) => {
+      const { error } = await supabase.from('tasks').update({
+        title: task.title,
+        description: task.description,
+        reward_amount: parseFloat(task.reward_amount) || 0,
+      }).eq('id', task.id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast({ title: 'Task updated!' });
+      queryClient.invalidateQueries({ queryKey: ['admin-tasks'] });
+      setEditingTask(null);
+    },
+  });
+
+  const deleteTask = useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await supabase.from('tasks').delete().eq('id', id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast({ title: 'Task deleted' });
+      queryClient.invalidateQueries({ queryKey: ['admin-tasks'] });
+    },
+  });
+
+  const reviewSubmission = useMutation({
+    mutationFn: async ({ id, status, feedback, studentId, amount }: { id: string; status: string; feedback: string; studentId: string; amount?: number }) => {
+      const { error } = await supabase.from('submissions').update({
+        status,
+        admin_feedback: feedback,
+        reviewed_at: new Date().toISOString(),
+      }).eq('id', id);
+      if (error) throw error;
+
+      if (status === 'approved' && amount && amount > 0) {
+        const { error: rewardError } = await supabase.from('rewards').insert({
+          student_id: studentId,
+          submission_id: id,
+          amount,
+          description: 'Task reward',
+        });
+        if (rewardError) throw rewardError;
+      }
+    },
+    onSuccess: () => {
+      toast({ title: 'Submission reviewed!' });
+      queryClient.invalidateQueries({ queryKey: ['admin-submissions'] });
+      setFeedbackText('');
+      setRewardAmount('');
+    },
+  });
+
+  const handleLogout = async () => {
+    await signOut();
+    navigate('/');
+  };
+
+  const statusColor = (s: string) => {
+    if (s === 'approved') return 'bg-success text-success-foreground';
+    if (s === 'rejected') return 'bg-destructive text-destructive-foreground';
+    return 'bg-warning text-warning-foreground';
+  };
+
+  return (
+    <div className="min-h-screen bg-background">
+      <nav className="border-b border-border bg-card sticky top-0 z-50">
+        <div className="container mx-auto flex items-center justify-between py-3 px-4">
+          <div className="flex items-center gap-2">
+            <GraduationCap className="h-7 w-7 text-primary" />
+            <span className="font-heading text-lg font-bold text-foreground">TaskEarn Admin</span>
+          </div>
+          <Button variant="outline" size="sm" onClick={handleLogout}>
+            <LogOut className="h-4 w-4 mr-1" /> Logout
+          </Button>
+        </div>
+      </nav>
+
+      <div className="container mx-auto px-4 py-6 max-w-6xl">
+        {/* Stats */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+          {[
+            { label: 'Total Tasks', value: tasks.length, icon: ClipboardList },
+            { label: 'Students', value: students.length, icon: Users },
+            { label: 'Submissions', value: submissions.length, icon: CheckCircle },
+            { label: 'Pending', value: submissions.filter((s: any) => s.status === 'pending').length, icon: Loader2 },
+          ].map((s, i) => (
+            <Card key={i} className="shadow-card">
+              <CardContent className="p-4 flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-accent flex items-center justify-center shrink-0">
+                  <s.icon className="h-5 w-5 text-accent-foreground" />
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">{s.label}</p>
+                  <p className="text-lg font-heading font-bold text-card-foreground">{s.value}</p>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+
+        <Tabs defaultValue="tasks" className="space-y-4">
+          <TabsList className="grid w-full grid-cols-3">
+            <TabsTrigger value="tasks">Tasks</TabsTrigger>
+            <TabsTrigger value="submissions">Submissions</TabsTrigger>
+            <TabsTrigger value="students">Students</TabsTrigger>
+          </TabsList>
+
+          {/* Tasks Management */}
+          <TabsContent value="tasks" className="space-y-4">
+            <div className="flex justify-end">
+              <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+                <DialogTrigger asChild>
+                  <Button><Plus className="h-4 w-4 mr-1" /> Create Task</Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader><DialogTitle>Create New Task</DialogTitle></DialogHeader>
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      <Label>Title</Label>
+                      <Input value={taskForm.title} onChange={e => setTaskForm(p => ({ ...p, title: e.target.value }))} placeholder="Task title" />
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Description</Label>
+                      <Textarea value={taskForm.description} onChange={e => setTaskForm(p => ({ ...p, description: e.target.value }))} placeholder="Task description" rows={4} />
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Reward Amount (₦)</Label>
+                      <Input type="number" value={taskForm.reward_amount} onChange={e => setTaskForm(p => ({ ...p, reward_amount: e.target.value }))} placeholder="500" />
+                    </div>
+                    <Button onClick={() => createTask.mutate(taskForm)} disabled={!taskForm.title || createTask.isPending} className="w-full">
+                      {createTask.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null} Create Task
+                    </Button>
+                  </div>
+                </DialogContent>
+              </Dialog>
+            </div>
+
+            {tasks.map((task: any) => (
+              <Card key={task.id} className="shadow-card">
+                <CardContent className="p-5">
+                  {editingTask?.id === task.id ? (
+                    <div className="space-y-3">
+                      <Input value={editingTask.title} onChange={e => setEditingTask((p: any) => ({ ...p, title: e.target.value }))} />
+                      <Textarea value={editingTask.description} onChange={e => setEditingTask((p: any) => ({ ...p, description: e.target.value }))} rows={3} />
+                      <Input type="number" value={editingTask.reward_amount} onChange={e => setEditingTask((p: any) => ({ ...p, reward_amount: e.target.value }))} />
+                      <div className="flex gap-2">
+                        <Button size="sm" onClick={() => updateTask.mutate(editingTask)}>Save</Button>
+                        <Button size="sm" variant="outline" onClick={() => setEditingTask(null)}>Cancel</Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex-1">
+                        <h3 className="font-heading font-semibold text-card-foreground">{task.title}</h3>
+                        <p className="text-sm text-muted-foreground mt-1">{task.description}</p>
+                        <p className="text-sm font-medium text-primary mt-2">₦{Number(task.reward_amount).toLocaleString()}</p>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button size="sm" variant="outline" onClick={() => setEditingTask(task)}>
+                          <Edit className="h-4 w-4" />
+                        </Button>
+                        <Button size="sm" variant="destructive" onClick={() => deleteTask.mutate(task.id)}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            ))}
+          </TabsContent>
+
+          {/* Submissions */}
+          <TabsContent value="submissions" className="space-y-4">
+            {submissions.length === 0 ? (
+              <Card><CardContent className="p-8 text-center text-muted-foreground">No submissions yet.</CardContent></Card>
+            ) : (
+              submissions.map((sub: any) => (
+                <Card key={sub.id} className="shadow-card">
+                  <CardContent className="p-5 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex-1">
+                        <h3 className="font-heading font-semibold text-card-foreground">{sub.tasks?.title}</h3>
+                        <p className="text-sm text-muted-foreground">
+                          By: {sub.profile?.full_name} ({sub.profile?.matric_number})
+                        </p>
+                        <p className="text-sm mt-2 text-foreground">{sub.content}</p>
+                        <p className="text-xs text-muted-foreground mt-2">
+                          {new Date(sub.submitted_at).toLocaleDateString()}
+                        </p>
+                      </div>
+                      <Badge className={statusColor(sub.status)}>{sub.status}</Badge>
+                    </div>
+                    {sub.status === 'pending' && (
+                      <div className="border-t border-border pt-3 space-y-3">
+                        <Textarea placeholder="Feedback (optional)" value={feedbackText} onChange={e => setFeedbackText(e.target.value)} rows={2} />
+                        <div className="flex items-center gap-2">
+                          <Input type="number" placeholder={`Reward (₦${sub.tasks?.reward_amount || 0})`} value={rewardAmount} onChange={e => setRewardAmount(e.target.value)} className="w-40" />
+                          <Button size="sm" onClick={() => reviewSubmission.mutate({ id: sub.id, status: 'approved', feedback: feedbackText, studentId: sub.student_id, amount: parseFloat(rewardAmount) || Number(sub.tasks?.reward_amount) || 0 })}>
+                            <CheckCircle className="h-4 w-4 mr-1" /> Approve
+                          </Button>
+                          <Button size="sm" variant="destructive" onClick={() => reviewSubmission.mutate({ id: sub.id, status: 'rejected', feedback: feedbackText, studentId: sub.student_id })}>
+                            <XCircle className="h-4 w-4 mr-1" /> Reject
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              ))
+            )}
+          </TabsContent>
+
+          {/* Students */}
+          <TabsContent value="students">
+            <Card className="shadow-card">
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-border bg-muted/50">
+                        <th className="text-left p-3 font-medium text-muted-foreground">Name</th>
+                        <th className="text-left p-3 font-medium text-muted-foreground">Email</th>
+                        <th className="text-left p-3 font-medium text-muted-foreground">Matric No.</th>
+                        <th className="text-left p-3 font-medium text-muted-foreground">Department</th>
+                        <th className="text-left p-3 font-medium text-muted-foreground">Joined</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {students.map((s: any) => (
+                        <tr key={s.id} className="border-b border-border last:border-0 hover:bg-muted/30">
+                          <td className="p-3 text-card-foreground font-medium">{s.full_name}</td>
+                          <td className="p-3 text-muted-foreground">{s.email}</td>
+                          <td className="p-3 text-muted-foreground">{s.matric_number}</td>
+                          <td className="p-3 text-muted-foreground">{s.department}</td>
+                          <td className="p-3 text-muted-foreground">{new Date(s.created_at).toLocaleDateString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+      </div>
+    </div>
+  );
+};
+
+export default AdminDashboard;
